@@ -1,0 +1,10 @@
+# build artifacts (the Makefile builds into /tmp by default, but ignore local fallbacks)
+build/
+*.bin
+*.elf
+*.map
+
+# editor / OS cruft
+.DS_Store
+*.swp
+*~

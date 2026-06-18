@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IN-14 Nixie Clock &rarr; ESP8266 (Wemos D1 mini) NTP Conversion Plan</title>
+<style>
+  :root{
+    --fg:#1c2330; --muted:#5b6577; --bg:#fbfcfe; --card:#ffffff;
+    --accent:#b5460f; --accent2:#0a6; --line:#e2e6ee; --warn:#9a2b00;
+    --codebg:#1d2230; --codefg:#e7edf5;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--fg);
+    font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  .wrap{max-width:960px; margin:0 auto; padding:40px 22px 80px}
+  header.hero{border-bottom:3px solid var(--accent); padding-bottom:18px; margin-bottom:8px}
+  header.hero h1{font-size:30px; line-height:1.2; margin:0 0 6px}
+  header.hero .sub{color:var(--muted); font-size:15px}
+  h2{font-size:22px; margin:42px 0 12px; padding-top:10px; border-top:1px solid var(--line)}
+  h3{font-size:17px; margin:26px 0 8px}
+  p{margin:10px 0}
+  code{font-family:"SF Mono",ui-monospace,Menlo,Consolas,monospace; font-size:.9em;
+    background:#eef1f6; padding:1px 5px; border-radius:4px}
+  pre{background:var(--codebg); color:var(--codefg); padding:16px 18px; border-radius:10px;
+    overflow:auto; font-family:"SF Mono",ui-monospace,Menlo,Consolas,monospace; font-size:13px; line-height:1.55}
+  pre code{background:none; padding:0; color:inherit; font-size:inherit}
+  table{border-collapse:collapse; width:100%; margin:14px 0; font-size:14.5px}
+  th,td{border:1px solid var(--line); padding:7px 10px; text-align:left; vertical-align:top}
+  th{background:#eef2f8}
+  tr:nth-child(even) td{background:#f7f9fc}
+  .tldr{background:var(--card); border:1px solid var(--line); border-left:5px solid var(--accent2);
+    border-radius:8px; padding:14px 18px; margin:18px 0}
+  .warn{background:#fff5f0; border:1px solid #f3d2c2; border-left:5px solid var(--warn);
+    border-radius:8px; padding:12px 18px; margin:18px 0}
+  .warn b{color:var(--warn)}
+  .pill{display:inline-block; background:#eef2f8; border:1px solid var(--line); border-radius:20px;
+    padding:2px 11px; font-size:12.5px; color:var(--muted); margin:0 4px 4px 0}
+  ul,ol{margin:10px 0; padding-left:24px}
+  li{margin:5px 0}
+  .small{color:var(--muted); font-size:13px}
+  a{color:var(--accent)}
+  .grid2{display:grid; grid-template-columns:1fr 1fr; gap:0 28px}
+  @media(max-width:640px){.grid2{grid-template-columns:1fr}}
+  .filename{font-size:12.5px; color:var(--muted); margin:6px 0 -6px; font-family:ui-monospace,monospace}
+  footer{margin-top:50px; padding-top:16px; border-top:1px solid var(--line); color:var(--muted); font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <h1>IN-14 Nixie Clock &rarr; ESP8266 NTP Conversion</h1>
+  <div class="sub">
+    Replacing the PIC microcontroller on the Peter&nbsp;J.&nbsp;Jensen / tubeclock.com
+    6&#8209;tube IN-14 kit with a <b>Wemos&nbsp;D1&nbsp;mini</b> that gets time from NTP
+    and drives the existing HV5622 display drivers directly.
+  </div>
+  <div style="margin-top:12px">
+    <span class="pill">ESP8266 / Wemos D1 mini</span>
+    <span class="pill">2&times; Supertex HV5622</span>
+    <span class="pill">6&times; IN-14</span>
+    <span class="pill">NTP / SNTP</span>
+    <span class="pill">arduino-cli</span>
+  </div>
+</header>
+
+<div class="tldr">
+  <b>Verdict: feasible and low-risk.</b> The kit's microcontroller is a <b>socketed</b> 14-pin
+  PIC16F630/676 that does nothing analog &mdash; the 180&nbsp;V supply is a self-oscillating
+  converter that runs with no MCU. Pull the PIC, drive the two daisy-chained HV5622 shift-register
+  drivers <b>directly</b> from the ESP's 3.3&nbsp;V GPIOs (a level-shifting buffer is optional &mdash;
+  see &sect;3.1), and power the Wemos from a small <b>12&nbsp;V&rarr;5&nbsp;V buck</b> (the board's
+  stock 5&nbsp;V rail is far too weak). Added BOM is a couple of dollars. The whole thing is
+  reversible: you only unplug a chip.
+</div>
+
+<h2>1. Goal</h2>
+<p>
+  The stock clock keeps time on the PIC's 16&nbsp;MHz crystal (it even ships a manual
+  correction-factor procedure because the oscillator drifts). The aim is to delete the timekeeping
+  problem entirely: an ESP8266 joins Wi-Fi, pulls time from NTP, applies timezone/DST, and shifts the
+  digit pattern into the existing high-voltage drivers. No more drift, no more button-setting.
+</p>
+
+<h2>2. How the stock board works</h2>
+<table>
+  <thead><tr><th>Block</th><th>Part(s)</th><th>Relevance to the swap</th></tr></thead>
+  <tbody>
+    <tr><td>Microcontroller</td><td><b>PIC16F630/676</b>, 14-pin DIP in a socket (manual's "40039c" datasheet = this part)</td><td><b>Remove it.</b> Socketed &rarr; fully reversible. Pins 1=VDD, 14=VSS, 2&amp;3=crystal.</td></tr>
+    <tr><td>Display drivers</td><td><b>2&times; Supertex HV5622</b>, 32 open-drain HV channels each, daisy-chained</td><td>The thing the ESP actually talks to. Simple 3-wire serial + blank/polarity.</td></tr>
+    <tr><td>High-voltage supply</td><td>Self-oscillating boost (Q1/L1/T1/T2 &rarr; 180&nbsp;V)</td><td><b>Needs no MCU.</b> Free-runs on power-up (R4 gate bias), zener feedback sets 180&nbsp;V. Untouched by the mod.</td></tr>
+    <tr><td>5&nbsp;V logic rail</td><td>R1 (1&nbsp;k&Omega;) + 5.1&nbsp;V zener D10 shunt</td><td>~7&nbsp;mA &mdash; fine for the HV5622 logic, <b>nowhere near enough for an ESP.</b></td></tr>
+    <tr><td>Tubes</td><td>6&times; IN-14, anode via 33&nbsp;k&Omega; to 180&nbsp;V, R11&ndash;R15 limit ~2.5&nbsp;mA</td><td>Direct-drive (one channel per cathode), not multiplexed &rarr; rock-steady display.</td></tr>
+  </tbody>
+</table>
+
+<h2>3. The two real gotchas</h2>
+
+<h3>3.1 Logic levels &mdash; driving the 5&nbsp;V HV5622 from 3.3&nbsp;V</h3>
+<p>
+  This kit runs the HV5622 logic at <b>VDD &asymp; 5&ndash;5.1&nbsp;V</b> (set by the 5.1&nbsp;V zener).
+  The spec is <code>VIH = VDD &minus; 2&nbsp;V</code>, so the input-high threshold is
+  <b>&asymp;3.0&ndash;3.1&nbsp;V</b>. The Wemos drives <b>&asymp;3.2&ndash;3.3&nbsp;V</b>, clearing it by
+  a thin <b>~0.1&ndash;0.3&nbsp;V</b>. In practice direct 3.3&nbsp;V drive on CLK / DATA / /LE / /BL
+  <b>usually works</b>, so that is the base build &mdash; no level shifter.
+</p>
+<p>
+  <b>Optional fallback:</b> the margin is small, so if you see intermittent or wrong digits, splice a
+  <b>74HCT125</b> (quad buffer, Vcc = the board's 5&nbsp;V rail) inline on those four lines &mdash; HCT
+  reads 3.3&nbsp;V as a solid high and outputs a clean 5&nbsp;V. Cheap insurance, not required to start.
+</p>
+
+<h3>3.2 Power &mdash; you cannot run the Wemos off the stock 5&nbsp;V rail</h3>
+<p>
+  That rail is a 1&nbsp;k&Omega;+zener shunt good for ~7&nbsp;mA; the ESP wants ~80&nbsp;mA average and
+  300&nbsp;mA+ on Wi-Fi bursts. The Wemos's onboard regulator is also <b>not 12&nbsp;V tolerant</b>
+  (~6&nbsp;V max in). So add a tiny <b>12&nbsp;V&rarr;5&nbsp;V buck module</b> (MP1584 / LM2596) off
+  the board's post-fuse 12&nbsp;V, into the Wemos's <code>5V</code> pin. Leave the stock 5&nbsp;V shunt
+  to keep feeding the HV5622 logic &mdash; that's all it has to do now.
+</p>
+
+<div class="warn">
+  <b>Lethal voltage.</b> The board generates 180&nbsp;V DC and the supply is on whenever the 12&nbsp;V
+  is plugged in (independent of the MCU). Do all wiring with power removed; the 47&nbsp;uF/HV caps can
+  hold charge. Treat the HV section as live.
+</div>
+
+<h2>4. Control interface (read from the manual's schematic)</h2>
+<p>
+  Both HV5622s share one control bus, and every line lands on the 14-pin PIC socket &mdash; this is
+  everything you need to wire the ESP to:
+</p>
+<table>
+  <thead><tr><th>Net</th><th>HV5622 function</th><th>Routing</th></tr></thead>
+  <tbody>
+    <tr><td><b>DATA_IN</b></td><td>Serial data in (pin&nbsp;27)</td><td>MCU &rarr; U1 (master)</td></tr>
+    <tr><td><b>CLOCK</b></td><td>Shift clock (pin&nbsp;23)</td><td>MCU &rarr; both chips (shared)</td></tr>
+    <tr><td><b>/LE</b></td><td>Latch enable (pin&nbsp;26)</td><td>MCU &rarr; both chips (shared)</td></tr>
+    <tr><td><b>/BL</b></td><td>Blanking (pin&nbsp;28)</td><td>MCU &rarr; both chips (shared) &mdash; high = display on; PWM for dimming</td></tr>
+    <tr><td><b>/POL</b></td><td>Polarity (pin&nbsp;22)</td><td>Tie <b>high</b> (5&nbsp;V) for normal, non-inverted output</td></tr>
+    <tr><td>VDD / VSS</td><td>Logic 5&nbsp;V / GND (pins&nbsp;25 / 24)</td><td>Socket pin 1 / pin 14</td></tr>
+  </tbody>
+</table>
+<p>
+  <b>Daisy chain (confirmed):</b> <code>MCU &rarr; U1.DataIn</code>;
+  <code>U1.DataOut(18) &rarr; net AUX_A &rarr; U2.DataIn</code>;
+  <code>U2.DataOut(18) &rarr; AUX_B (unused)</code>. So you shift <b>64 bits</b>: the first 32 ripple
+  through U1 into U2, the last 32 stay in U1. CLOCK/LE/BL/POL are common to both.
+</p>
+<p class="small">
+  The chips are the SMD gullwing package, so physical pin numbers differ from the J-lead pinout &mdash;
+  but you never solder to the chip. Find the five control nets at the socket with a continuity meter
+  (socket pin &rarr; HV5622 DataIn / Clock / LE / BL / POL). Socket pin&nbsp;1 = VDD, pin&nbsp;14 = GND.
+</p>
+
+<h2>5. IN-14 pinout (authoritative)</h2>
+<p>
+  Confirmed against the original Reflector factory datasheet and tube-tester.com. Clean sequential
+  cathodes; pins counted <b>clockwise from pin&nbsp;1, marked by the arrow on the glass</b>:
+</p>
+<div class="grid2">
+<table>
+  <thead><tr><th>Pin</th><th>Electrode</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td><b>Anode</b> (&rarr; 33&nbsp;k&Omega; &rarr; 180&nbsp;V)</td></tr>
+    <tr><td>2</td><td>left decimal point</td></tr>
+    <tr><td>3</td><td>digit <b>1</b></td></tr>
+    <tr><td>4</td><td>digit <b>2</b></td></tr>
+    <tr><td>5</td><td>digit <b>3</b></td></tr>
+    <tr><td>6</td><td>digit <b>4</b></td></tr>
+    <tr><td>7</td><td>digit <b>5</b></td></tr>
+  </tbody>
+</table>
+<table>
+  <thead><tr><th>Pin</th><th>Electrode</th></tr></thead>
+  <tbody>
+    <tr><td>8</td><td>digit <b>6</b></td></tr>
+    <tr><td>9</td><td>digit <b>7</b></td></tr>
+    <tr><td>10</td><td>digit <b>8</b></td></tr>
+    <tr><td>11</td><td>digit <b>9</b></td></tr>
+    <tr><td>12</td><td>digit <b>0</b></td></tr>
+    <tr><td>13</td><td>right decimal point</td></tr>
+    <tr><td colspan="2" class="small">Arrow = pin 1 = anode = your orientation reference.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2>6. The digit&rarr;channel map (the one thing you must derive)</h2>
+<p>
+  The tube datasheet fixes <b>digit&nbsp;&harr;&nbsp;tube-pin</b>. It does <b>not</b> tell you which
+  HV5622 output the PCB wired to each pin &mdash; that's board-specific copper, drawn as unlabeled
+  wires in the manual. Get it one of two ways:
+</p>
+<ol>
+  <li><b>Continuity trace (power OFF, fully deterministic):</b> for each tube, buzz tube-pin &rarr;
+    HV5622 output pad; look up the digit from the table in &sect;5; record
+    <code>(tube, digit) &rarr; channel</code>.</li>
+  <li><b>Walk-a-bit (powered):</b> flash the sketch below with <code>WALK_A_BIT 1</code>. It lights one
+    channel per second and prints its number; watch the tubes and write down what lights. This also
+    auto-resolves the daisy-chain bit order &mdash; the channel number it prints <i>is</i> the bit index
+    you put into <code>bitMap[][]</code>.</li>
+</ol>
+<p>Either way you end up filling the single <code>bitMap[6][10]</code> array in the firmware.</p>
+
+<h2>7. Hardware wiring</h2>
+<table>
+  <thead><tr><th>Wemos D1 mini</th><th>To board / HV5622 net (at PIC socket)</th></tr></thead>
+  <tbody>
+    <tr><td><code>D7</code> (GPIO13)</td><td>DATA_IN &mdash; direct (3.3&nbsp;V)</td></tr>
+    <tr><td><code>D5</code> (GPIO14)</td><td>CLOCK &mdash; direct (3.3&nbsp;V)</td></tr>
+    <tr><td><code>D6</code> (GPIO12)</td><td>/LE &mdash; direct (3.3&nbsp;V)</td></tr>
+    <tr><td><code>D1</code> (GPIO5)</td><td>/BL &mdash; direct (3.3&nbsp;V); or tie net to 5&nbsp;V for always-on</td></tr>
+    <tr><td><code>5V</code> pin</td><td>from 12&nbsp;V&rarr;5&nbsp;V buck (buck input = post-fuse 12&nbsp;V)</td></tr>
+    <tr><td><code>G</code> (GND)</td><td>board GND (socket pin 14) &mdash; common ground everything</td></tr>
+    <tr><td>/POL net</td><td>tie to 5&nbsp;V (board rail, socket pin 1)</td></tr>
+  </tbody>
+</table>
+<p class="small">
+  Common all grounds: Wemos, buck output, and board. A 14-pin DIP header soldered to flying leads makes
+  a clean, removable socket adapter. <b>Optional buffer:</b> to add the 74HCT125 later, splice it inline
+  on DATA/CLK/LE/BL, power its Vcc from the board 5&nbsp;V (socket pin 1), and tie each channel's
+  <code>/OE</code> low.
+</p>
+
+<h3>Bill of materials (the mod)</h3>
+<ul>
+  <li>Wemos D1 mini (ESP8266) &mdash; <i>you have this</i></li>
+  <li>1&times; 12&nbsp;V&rarr;5&nbsp;V buck module (MP1584 / LM2596)</li>
+  <li>14-pin DIP header/plug + hookup wire</li>
+  <li><i>Optional:</i> 1&times; 74HCT125 (or 74HCT244 / 74HCT541) buffer + 0.1&nbsp;uF decoupling &mdash; only if 3.3&nbsp;V levels prove marginal</li>
+</ul>
+
+<h2>8. Firmware</h2>
+<p>
+  Single sketch. Set credentials/timezone at the top, run once in walk-a-bit mode to fill
+  <code>bitMap[][]</code>, then set <code>WALK_A_BIT 0</code> and reflash. Uses the ESP8266 core's
+  built-in SNTP (<code>configTime</code>) and POSIX TZ handling &mdash; DST is automatic.
+</p>
+<p class="filename">NixieClock/NixieClock.ino</p>
+<pre><code>/*
+ * IN-14 Nixie Clock - ESP8266 (Wemos D1 mini) NTP conversion
+ * Replaces the PIC16F630/676 on the tubeclock.com 6-tube IN-14 kit.
+ * Drives two daisy-chained Supertex HV5622 shift-register drivers.
+ *
+ * Levels: ESP drives 3.3V into the 5V HV5622 logic (VIH = VDD-2 ~= 3.0-3.1V).
+ * Thin but usually-OK margin, so drive CLK/DATA/LE/BL direct; add a 74HCT125
+ * buffer (Vcc = board 5V) only if digits glitch.
+ */
+
+#include &lt;ESP8266WiFi.h>
+#include &lt;time.h>
+
+// ---------------- user config ----------------
+const char* WIFI_SSID = "your-ssid";
+const char* WIFI_PASS = "your-password";
+
+// POSIX TZ string (DST handled automatically). Examples:
+//   US Eastern : "EST5EDT,M3.2.0,M11.1.0"
+//   US Pacific : "PST8PDT,M3.2.0,M11.1.0"
+//   UK         : "GMT0BST,M3.5.0/1,M10.5.0"
+//   Central EU : "CET-1CEST,M3.5.0,M10.5.0/3"
+const char* MY_TZ = "EST5EDT,M3.2.0,M11.1.0";
+
+const bool HOUR_12     = true;   // true = 12-hour, false = 24-hour
+const bool BLANK_LEAD0 = true;   // blank a leading zero on the hour
+
+// Set to 1 to run channel-discovery mode (see PLAN section 6).
+#define WALK_A_BIT 0
+
+// ---------------- pin map (Wemos D1 mini) ----------------
+const uint8_t PIN_DATA = D7;   // GPIO13 -> HV5622 DATA_IN (U1)    [direct; opt 74HCT125]
+const uint8_t PIN_CLK  = D5;   // GPIO14 -> HV5622 CLOCK   (shared) [direct; opt 74HCT125]
+const uint8_t PIN_LE   = D6;   // GPIO12 -> HV5622 /LE     (shared) [direct; opt 74HCT125]
+const uint8_t PIN_BL   = D1;   // GPIO5  -> HV5622 /BL     (shared, optional)
+// POL: tie HV5622 /POL high (5V) in hardware for non-inverted output.
+
+const uint8_t BLANK = 0xFF;    // sentinel "this tube off"
+
+// ---------------- digit -> bit map ----------------
+// bitMap[tube][digit] = position (0..63) of that cathode in the 64-bit
+// shift stream (bit 0 is shifted FIRST). FILL FROM WALK-A-BIT / CONTINUITY.
+// Tubes left->right: 0=HourHi 1=HourLo 2=MinHi 3=MinLo 4=SecHi 5=SecLo
+// Digit index 0..9 = the displayed numeral.
+int bitMap[6][10] = {
+  /* HourHi */ { -1,-1,-1,-1,-1,-1,-1,-1,-1,-1 },
+  /* HourLo */ { -1,-1,-1,-1,-1,-1,-1,-1,-1,-1 },
+  /* MinHi  */ { -1,-1,-1,-1,-1,-1,-1,-1,-1,-1 },
+  /* MinLo  */ { -1,-1,-1,-1,-1,-1,-1,-1,-1,-1 },
+  /* SecHi  */ { -1,-1,-1,-1,-1,-1,-1,-1,-1,-1 },
+  /* SecLo  */ { -1,-1,-1,-1,-1,-1,-1,-1,-1,-1 },
+};
+
+// ---------------- low-level shift ----------------
+// HV5622 captures DATA on the HIGH->LOW edge of CLOCK; LE high transfers
+// the shift register into the output latches.
+void shift64(uint64_t v) {
+  digitalWrite(PIN_LE, LOW);
+  for (int i = 0; i &lt; 64; i++) {
+    digitalWrite(PIN_DATA, (uint8_t)((v >> i) &amp; 1ULL));
+    digitalWrite(PIN_CLK, HIGH);
+    digitalWrite(PIN_CLK, LOW);          // data captured on this falling edge
+  }
+  digitalWrite(PIN_LE, HIGH);            // latch shift register -> outputs
+  digitalWrite(PIN_LE, LOW);
+}
+
+void showDigits(const uint8_t d[6]) {
+  uint64_t frame = 0;
+  for (int t = 0; t &lt; 6; t++) {
+    if (d[t] &lt;= 9) {
+      int b = bitMap[t][d[t]];
+      if (b >= 0) frame |= (1ULL &lt;&lt; b);
+    }
+  }
+  shift64(frame);
+}
+
+// ---------------- setup ----------------
+void setup() {
+  Serial.begin(115200);
+  pinMode(PIN_DATA, OUTPUT);
+  pinMode(PIN_CLK,  OUTPUT);
+  pinMode(PIN_LE,   OUTPUT);
+  pinMode(PIN_BL,   OUTPUT);
+  digitalWrite(PIN_CLK, LOW);
+  digitalWrite(PIN_LE,  LOW);
+  digitalWrite(PIN_BL,  HIGH);           // /BL high = display on (full brightness)
+  shift64(0);                            // blank all tubes
+
+#if WALK_A_BIT == 0
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Serial.print("WiFi");
+  while (WiFi.status() != WL_CONNECTED) { delay(250); Serial.print('.'); }
+  Serial.println(" connected");
+  configTime(MY_TZ, "pool.ntp.org", "time.nist.gov");
+  Serial.print("Waiting for NTP");
+  while (time(nullptr) &lt; 100000) { delay(250); Serial.print('.'); }
+  Serial.println(" synced");
+#endif
+}
+
+// ---------------- loop ----------------
+#if WALK_A_BIT
+// Discovery mode: lights one channel per second and prints its number.
+// Record which (tube,digit) lights for each channel, then fill bitMap[][].
+void loop() {
+  static int n = 0;
+  Serial.printf("channel %d\n", n);
+  shift64(1ULL &lt;&lt; n);
+  n = (n + 1) &amp; 63;
+  delay(1000);
+}
+#else
+void loop() {
+  time_t now = time(nullptr);
+  struct tm tmv;
+  localtime_r(&amp;now, &amp;tmv);
+
+  int h = tmv.tm_hour;
+  if (HOUR_12) { h %= 12; if (h == 0) h = 12; }
+
+  uint8_t d[6] = {
+    (uint8_t)(h / 10),            (uint8_t)(h % 10),
+    (uint8_t)(tmv.tm_min / 10),   (uint8_t)(tmv.tm_min % 10),
+    (uint8_t)(tmv.tm_sec / 10),   (uint8_t)(tmv.tm_sec % 10),
+  };
+  if (BLANK_LEAD0 &amp;&amp; d[0] == 0) d[0] = BLANK;
+
+  showDigits(d);
+  delay(200);
+}
+#endif
+</code></pre>
+
+<p class="small">
+  <b>Enhancements (optional):</b> crossfade between digits by PWM-ing old/new patterns from a
+  <code>Ticker</code>/timer1 ISR; brightness via PWM on <code>PIN_BL</code>; an anti-cathode-poisoning
+  "slot machine" cycle once an hour; <code>WiFiManager</code> for captive-portal Wi-Fi setup instead of
+  hardcoded credentials. The latched display means ESP/Wi-Fi jitter does not disturb a static reading.
+</p>
+
+<h2>9. Build &amp; flash with arduino-cli</h2>
+<p>Put the sketch in a folder named to match the file: <code>NixieClock/NixieClock.ino</code>.</p>
+
+<h3>One-time: install the ESP8266 core</h3>
+<pre><code># initialise config (first run only)
+arduino-cli config init
+
+# add the ESP8266 board package index
+arduino-cli config add board_manager.additional_urls \
+  https://arduino.esp8266.com/stable/package_esp8266com_index.json
+
+arduino-cli core update-index
+arduino-cli core install esp8266:esp8266
+
+# confirm the Wemos FQBN (it is: esp8266:esp8266:d1_mini)
+arduino-cli board listall | grep -i d1</code></pre>
+
+<h3>Compile</h3>
+<pre><code>arduino-cli compile --fqbn esp8266:esp8266:d1_mini ./NixieClock</code></pre>
+
+<h3>Find the port, then upload</h3>
+<pre><code>arduino-cli board list          # e.g. /dev/ttyUSB0  (Linux) or /dev/cu.usbserial-*
+
+arduino-cli upload -p /dev/ttyUSB0 --fqbn esp8266:esp8266:d1_mini ./NixieClock</code></pre>
+
+<h3>Watch the serial output (needed for walk-a-bit)</h3>
+<pre><code>arduino-cli monitor -p /dev/ttyUSB0 -c baudrate=115200</code></pre>
+
+<h3>Compile-and-upload in one line</h3>
+<pre><code>arduino-cli compile -u -p /dev/ttyUSB0 --fqbn esp8266:esp8266:d1_mini ./NixieClock</code></pre>
+
+<p class="small">
+  CH340-based Wemos boards may need the USB-serial driver and your user added to the
+  <code>dialout</code> group (Linux) for <code>/dev/ttyUSB0</code> access. If upload fails, drop the
+  speed: append <code>--upload-property upload.speed=115200</code>.
+</p>
+
+<h2>10. Bring-up order</h2>
+<ol>
+  <li>With PIC removed and ESP <b>not</b> yet driving the bus, power the board; verify 180&nbsp;V is
+    present and 5&nbsp;V logic rail is alive. (HV is independent of the MCU.)</li>
+  <li>Wire the Wemos + 74HCT + buck per &sect;7. Common all grounds.</li>
+  <li>Flash with <code>WALK_A_BIT 1</code>. Watch tubes + serial; record the channel&rarr;(tube,digit)
+    map.</li>
+  <li>Fill <code>bitMap[6][10]</code>, set <code>WALK_A_BIT 0</code>, set SSID/pass/TZ, reflash.</li>
+  <li>Confirm NTP sync on serial; the correct time should appear and self-correct forever.</li>
+</ol>
+
+<h2>11. Risks &amp; notes</h2>
+<ul>
+  <li><b>Logic margin:</b> direct 3.3&nbsp;V drive is the base build, but the margin over the HV5622
+    threshold is thin (~0.1&ndash;0.3&nbsp;V); if digits are intermittent or wrong, add the 74HCT125
+    buffer (see &sect;3.1).</li>
+  <li><b>Power:</b> never feed 12&nbsp;V to the Wemos <code>5V</code> pin; always go through the buck.</li>
+  <li><b>HV safety:</b> 180&nbsp;V is live whenever 12&nbsp;V is connected; wire with power off.</li>
+  <li><b>Reversible:</b> keep the PIC &mdash; re-seating it restores the stock clock.</li>
+  <li><b>Decimal points / colons:</b> 6&times;10 = 60 of 64 channels are digits; the colon neon bulbs
+    and any tube decimal points fall on spare channels (walk-a-bit reveals them).</li>
+</ul>
+
+<h2>12. References</h2>
+<ul>
+  <li>HV5622 datasheet (Supertex/Microchip) &mdash; <span class="small">VDD 10.8&ndash;13.2&nbsp;V rec. but runs at 5&nbsp;V; VIH = VDD&minus;2; DataIn/Clk/LE/BL/POL/DataOut pins</span></li>
+  <li>PIC16F630/676 datasheet (Microchip DS40039C) &mdash; the kit's 14-pin MCU</li>
+  <li>IN-14 original Reflector datasheet &amp; tube-tester.com &mdash; pinout in &sect;5</li>
+  <li>Reference firmware: gpeter62/ESP_UniClock, Charlio99/NixiFi, elkayem/ESP_NIXIE</li>
+</ul>
+
+<footer>
+  Generated as a build plan for the tubeclock.com 6-tube IN-14 kit ESP8266/NTP conversion.
+  Verify all pin assignments on your own board with a meter before applying power.
+</footer>
+
+</div>
+</body>
+</html>
